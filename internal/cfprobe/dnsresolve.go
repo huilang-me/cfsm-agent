@@ -60,6 +60,11 @@ func sharedReportHTTPClient(timeout time.Duration, usePublicDNS bool) *http.Clie
 		return client
 	}
 	client := newUpdateHTTPClient(timeout, usePublicDNS)
+	// 请求超时只取消 HTTP/2 stream；健康检查负责淘汰不再响应的连接。
+	client.Transport.(*http.Transport).HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 30 * time.Second,
+		PingTimeout:     10 * time.Second,
+	}
 	sharedClients[key] = client
 	return client
 }
