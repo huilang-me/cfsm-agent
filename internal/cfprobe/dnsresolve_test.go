@@ -2,12 +2,17 @@ package cfprobe
 
 import (
 	"context"
+	"crypto/tls"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -149,5 +154,102 @@ func TestDownloadToFileHTTPError(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "cf-probe-update.bin")
 	if err := downloadToFile(ctx, server.Client(), server.URL, dest); err == nil {
 		t.Fatal("downloadToFile() expected error for http 404")
+	}
+}
+
+// silentReportConn models a connection whose writes disappear without a TCP error.
+type silentReportConn struct {
+	net.Conn
+	silent *atomic.Bool
+}
+
+func (c *silentReportConn) Write(p []byte) (int, error) {
+	if c.silent.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func TestSharedReportHTTPClientRecoversFromSilentHTTP2Connection(t *testing.T) {
+	for _, publicDNS := range []bool{false, true} {
+		t.Run(strconv.FormatBool(publicDNS), func(t *testing.T) {
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = io.WriteString(w, "ok")
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+
+			const timeout = 417 * time.Millisecond
+			client := sharedReportHTTPClient(timeout, publicDNS)
+			tr := client.Transport.(*http.Transport)
+			defer func() {
+				client.CloseIdleConnections()
+				sharedClientsMu.Lock()
+				delete(sharedClients, sharedClientKey{timeout: timeout, usePublicDNS: publicDNS})
+				sharedClientsMu.Unlock()
+			}()
+			tr.Proxy = nil
+			tr.TLSClientConfig = &tls.Config{RootCAs: server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
+			// Scale enabled health checks down for a local test, but leave disabled checks
+			// disabled so this exercises the missing-recovery regression.
+			if tr.HTTP2 != nil && tr.HTTP2.SendPingTimeout > 0 && tr.HTTP2.PingTimeout > 0 {
+				config := *tr.HTTP2
+				config.SendPingTimeout = 150 * time.Millisecond
+				config.PingTimeout = 100 * time.Millisecond
+				tr.HTTP2 = &config
+			}
+
+			var silent atomic.Bool
+			var dials atomic.Int32
+			tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+				conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
+				if err != nil {
+					return nil, err
+				}
+				if dials.Add(1) == 1 {
+					return &silentReportConn{Conn: conn, silent: &silent}, nil
+				}
+				return conn, nil
+			}
+			post := func() (string, error) {
+				response, err := client.Post(server.URL, "application/json", strings.NewReader(`{}`))
+				if err != nil {
+					return "", err
+				}
+				defer response.Body.Close()
+				_, err = io.Copy(io.Discard, response.Body)
+				return response.Proto, err
+			}
+			if proto, err := post(); err != nil || proto != "HTTP/2.0" {
+				t.Fatalf("initial report: protocol=%q error=%v", proto, err)
+			}
+			silent.Store(true)
+			if _, err := post(); err == nil {
+				t.Fatal("report on the silent connection unexpectedly succeeded")
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				proto, err := post()
+				if err == nil {
+					if proto != "HTTP/2.0" || dials.Load() < 2 {
+						t.Fatalf("recovery: protocol=%q dials=%d", proto, dials.Load())
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("reports did not recover: dials=%d last error=%v", dials.Load(), err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			before := dials.Load()
+			if _, err := post(); err != nil {
+				t.Fatalf("report after recovery: %v", err)
+			}
+			if dials.Load() != before {
+				t.Fatal("healthy recovered connection was not reused")
+			}
+		})
 	}
 }
