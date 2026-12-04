@@ -31,6 +31,48 @@ func TestNormalizeInterfaceListAllowsGlob(t *testing.T) {
 	}
 }
 
+func TestNormalizePingSource(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "empty", raw: "  ", want: ""},
+		{name: "ipv4", raw: " 192.0.2.10 ", want: "192.0.2.10"},
+		{name: "ipv6", raw: "2001:db8::1", want: "2001:db8::1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := normalizePingSource(tt.raw)
+			if err != nil {
+				t.Fatalf("normalizePingSource(%q) returned error: %v", tt.raw, err)
+			}
+			if got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if _, err := normalizePingSource("not-an-ip"); err == nil {
+		t.Fatal("expected invalid ping source to be rejected")
+	}
+}
+
+func TestConfigPersistsPingSource(t *testing.T) {
+	path := t.TempDir() + "/config.conf"
+	cfg := defaultConfig()
+	cfg.PingSource = "192.0.2.10"
+	if err := writeConfig(path, cfg); err != nil {
+		t.Fatalf("writeConfig returned error: %v", err)
+	}
+	got, err := readConfig(path)
+	if err != nil {
+		t.Fatalf("readConfig returned error: %v", err)
+	}
+	if got.PingSource != cfg.PingSource {
+		t.Fatalf("PingSource = %q, want %q", got.PingSource, cfg.PingSource)
+	}
+}
+
 func TestConfigPersistsUpdateProxy(t *testing.T) {
 	path := t.TempDir() + "/config.conf"
 	cfg := defaultConfig()

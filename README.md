@@ -101,11 +101,14 @@ curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.
 | `-reset_day=N` | 每月流量重置日，`1-31`；`0` 表示不重置 | `1` |
 | `-connection_mode=auto\|http` | 连接模式；`auto` 优先 WSS 实时上报并在不可用时 POST 兜底，`http` 仅按上报间隔 POST | `auto` |
 | `-ping_mode=tcp\|icmp` | Ping 探测模式；`tcp` 使用 TCP 连接探测，`icmp` 使用 ICMP 探测；两者均每 20 秒采样一次并按 2 分钟窗口聚合 | `tcp` |
+| `-ping_source=IP` | Ping 探测使用的源 IP（如 `192.168.1.10`）；仅安装参数指定，服务端下发的配置不会覆盖它，也不参与配置 MD5 比对 | 空（系统路由选择） |
 | `-ua=UA` | 上报请求使用的 User-Agent；仅允许字母、数字、空格与 `. _ - / , : ; ( ) + = @ # * ? ~`，≤100 字符。服务端可通过 `X-Ua`（HTTP）或 WSS ack 的 `ua` 字段覆盖，以面板设置为准 | `cfsm` |
 | `-auto_update=0\|1` | 是否开启自动检查更新 | `0` |
 | `-rx_correction=N` | 下行流量校正，单位 GB | 空 |
 | `-tx_correction=N` | 上行流量校正，单位 GB | 空 |
 | `-debug=0\|1` | 是否开启调试日志 | `0` |
+
+`-ping_source` 指定的 IP 必须是本机已配置的地址，且协议族需与探测目标一致（IPv4 源对应 IPv4 目标）；留空时由系统路由自动选择源 IP。该字段只写本地配置，不参与服务端配置 MD5 比对，面板下发配置不会改变它。
 
 再次执行 `install` 时，如果本机已有配置文件，程序会以已有配置为基础，只覆盖本次显式传入的参数，未传入的参数保留旧值（例如只传 `-auto_update=1` 就只修改自动更新开关）。首次安装（本机无已有配置）时 `-secret`、`-url` 必填；`-id` 在服务端开启自动发现时可省略，具体见[自动发现安装](#自动发现安装不传--id)。
 
@@ -544,6 +547,7 @@ docker run -d --name cf-probe \
 | `RESET_DAY` | 每月流量重置日 `1-31`，`0` 表示不重置 | `1` |
 | `CONNECTION_MODE` | 连接模式 `auto`/`http` | `auto` |
 | `PING_MODE` | Ping 模式 `tcp`/`icmp`；`icmp` 需追加 `--cap-add=NET_RAW` | `tcp` |
+| `PING_SOURCE` | Ping 探测使用的源 IP；仅安装时指定，不受服务端配置覆盖 | 空（系统路由选择） |
 | `UA` | 上报请求的 User-Agent。仅在配置中尚无该键时写入（首次引导）；之后以服务端 `X-Ua` / WSS ack 下发值为准，重启不会回滚 | `cfsm` |
 | `UPDATE_PROXY` | 二进制下载的 GitHub 代理前缀 | 空 |
 | `CF_PROBE_DEBUG` | 设为 `1` 开启调试日志 | 空 |

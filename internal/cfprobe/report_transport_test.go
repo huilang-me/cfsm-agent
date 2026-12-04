@@ -838,6 +838,73 @@ func TestReportTransportWSSConfigAppliesRemoteConfig(t *testing.T) {
 	}
 }
 
+func TestReportTransportWSSConfigPreservesPingSource(t *testing.T) {
+	tmp := t.TempDir()
+	configFile := tmp + "/config.conf"
+	agent := Agent{
+		cfg: Config{
+			ServerID:       "sid",
+			Secret:         "secret",
+			WorkerURL:      "https://worker.example.com/update",
+			ReportInterval: 60,
+			ResetDay:       1,
+			PingSource:     "192.0.2.10",
+			ConfigMD5:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		},
+		paths: Paths{ConfigFile: configFile, TrafficFile: tmp + "/traffic.dat"},
+		log:   newLogger(false),
+		wake:  make(chan struct{}, 1),
+	}
+	transport := reportTransport{agent: &agent}
+	transport.handleConfigFrame(wsServerFrame{
+		Type:      "config",
+		Config:    "collect_interval=10&report_interval=120&wss_report_interval=4&reset_day=1&schema_version=7&interface=&node_1=&node_2=&node_3=&node_4=&connection_mode=auto&ping_mode=icmp",
+		ConfigMD5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+
+	if agent.cfg.PingSource != "192.0.2.10" {
+		t.Fatalf("PingSource = %q, want 192.0.2.10", agent.cfg.PingSource)
+	}
+	persisted, err := readConfig(configFile)
+	if err != nil {
+		t.Fatalf("readConfig returned error: %v", err)
+	}
+	if persisted.PingSource != "192.0.2.10" {
+		t.Fatalf("persisted PingSource = %q, want 192.0.2.10", persisted.PingSource)
+	}
+}
+
+func TestReportTransportWSSConfigRejectsRemotePingSource(t *testing.T) {
+	tmp := t.TempDir()
+	agent := Agent{
+		cfg: Config{
+			ServerID:       "sid",
+			Secret:         "secret",
+			WorkerURL:      "https://worker.example.com/update",
+			ReportInterval: 60,
+			ResetDay:       1,
+			PingSource:     "192.0.2.10",
+			ConfigMD5:      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		},
+		paths: Paths{ConfigFile: tmp + "/config.conf", TrafficFile: tmp + "/traffic.dat"},
+		log:   newLogger(false),
+		wake:  make(chan struct{}, 1),
+	}
+	transport := reportTransport{agent: &agent}
+	transport.handleConfigFrame(wsServerFrame{
+		Type:      "config",
+		Config:    "collect_interval=0&report_interval=60&reset_day=1&schema_version=7&interface=&node_1=&node_2=&node_3=&node_4=&connection_mode=auto&ping_mode=tcp&ping_source=192.0.2.99",
+		ConfigMD5: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	})
+
+	if agent.cfg.ConfigMD5 != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+		t.Fatalf("remote config with ping_source should be rejected, ConfigMD5 = %q", agent.cfg.ConfigMD5)
+	}
+	if agent.cfg.PingSource != "192.0.2.10" {
+		t.Fatalf("PingSource = %q, want 192.0.2.10", agent.cfg.PingSource)
+	}
+}
+
 func TestReportTransportWSSConfigCanSwitchToHTTP(t *testing.T) {
 	tmp := t.TempDir()
 	configFile := tmp + "/config.conf"

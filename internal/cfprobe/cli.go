@@ -85,6 +85,8 @@ func parseInstallOptions(args []string) (InstallOptions, error) {
 	fs.StringVar(&opts.ConnectionMode, "connection-mode", connectionModeAuto, "")
 	fs.StringVar(&opts.PingMode, "ping_mode", pingModeTCP, "")
 	fs.StringVar(&opts.PingMode, "ping-mode", pingModeTCP, "")
+	fs.StringVar(&opts.PingSource, "ping_source", "", "")
+	fs.StringVar(&opts.PingSource, "ping-source", "", "")
 	fs.StringVar(&opts.UA, "ua", defaultUserAgent, "")
 	fs.StringVar(&autoUpdate, "auto_update", "", "")
 	fs.StringVar(&autoUpdate, "auto-update", "", "")
@@ -127,6 +129,10 @@ func parseInstallOptions(args []string) (InstallOptions, error) {
 	if err != nil {
 		return opts, err
 	}
+	opts.PingSource, err = normalizePingSource(opts.PingSource)
+	if err != nil {
+		return opts, err
+	}
 	normalizeConfigIntervals(&opts.Config)
 	return opts, nil
 }
@@ -142,6 +148,8 @@ func canonicalInstallFlag(name string) string {
 		return "connection_mode"
 	case "ping-mode":
 		return "ping_mode"
+	case "ping-source":
+		return "ping_source"
 	default:
 		return name
 	}
@@ -226,6 +234,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  -reset_day=N         流量重置日(1-31, 0=不重置)，默认1")
 	fmt.Fprintln(w, "  -connection_mode=MODE 连接模式 auto|http，默认auto")
 	fmt.Fprintln(w, "  -ping_mode=MODE      Ping 模式 tcp|icmp，默认tcp")
+	fmt.Fprintln(w, "  -ping_source=IP      Ping 探测使用的源 IP，仅安装参数指定，不受服务端配置覆盖")
 	fmt.Fprintln(w, "  -ua=UA               上报请求的 User-Agent，默认cfsm；服务端会按站点设置覆盖")
 	fmt.Fprintln(w, "  -auto_update=0|1     开启自动检查更新，默认0")
 	fmt.Fprintln(w, "  -install-ghproxy=URL 自动更新下载代理")
