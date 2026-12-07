@@ -250,6 +250,13 @@ func Run(instance, configFile string, debug bool, version string) error {
 	a.log.debugf("config id=%s url=%s report_interval=%ds collect_interval=%ds reset_day=%d connection_mode=%s ping_mode=%s interface=%s auto_update=%v",
 		cfg.ServerID, cfg.WorkerURL, cfg.ReportInterval, cfg.CollectInterval, cfg.ResetDay, cfg.ConnectionMode, cfg.PingMode, firstNonEmpty(cfg.Interface, "auto"), cfg.AutoUpdate)
 
+	// 指定 -ping_source 时同步填入首帧 IP：networkWorker 要等 5s ticker 才解析，
+	// 而主循环启动即上报，首帧会带空 IP，被服务端按请求来源 IP 补位成错误的 IP。
+	// 静态 IP 解析只做 net.ParseIP，无网络 IO，不会拖慢启动；未指定时维持原有异步查询。
+	if strings.TrimSpace(cfg.PingSource) != "" {
+		a.probes.IPv4, a.probes.IPv6 = resolvePublicIPs(cfg.PingSource, a.log, cfg.WorkerURL)
+	}
+
 	go a.networkWorker(ctx)
 	if a.usesWSS() {
 		a.reporter.start(ctx)
