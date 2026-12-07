@@ -101,3 +101,25 @@ func TestLookupPublicIPEndpointsConfigured(t *testing.T) {
 		t.Fatal("ipv6LookupEndpoints is empty")
 	}
 }
+
+func TestResolvePublicIPsWithPingSource(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+		wantV4 string
+		wantV6 string
+	}{
+		{name: "ipv4 source", source: "192.0.2.10", wantV4: "192.0.2.10", wantV6: ""},
+		{name: "ipv6 source", source: "2001:db8::10", wantV4: "", wantV6: "2001:db8::10"},
+		{name: "ipv6 source canonicalized", source: "2001:0DB8:0000::0010", wantV4: "", wantV6: "2001:db8::10"},
+		{name: "surrounding spaces", source: "  198.51.100.7  ", wantV4: "198.51.100.7", wantV6: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v4, v6 := resolvePublicIPs(tt.source, logger{}, "https://example.com/update")
+			if v4 != tt.wantV4 || v6 != tt.wantV6 {
+				t.Fatalf("resolvePublicIPs(%q) = (%q, %q), want (%q, %q)", tt.source, v4, v6, tt.wantV4, tt.wantV6)
+			}
+		})
+	}
+}

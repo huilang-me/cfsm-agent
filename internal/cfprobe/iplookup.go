@@ -49,6 +49,22 @@ var (
 	ipv6BodyRE = regexp.MustCompile(`([0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|([0-9A-Fa-f]{1,4}:){1,6}:([0-9A-Fa-f]{1,4}:){0,4}[0-9A-Fa-f]{0,4}`)
 )
 
+// resolvePublicIPs 返回要上报的公网 IPv4/IPv6 地址。
+// 安装了 -ping_source 时直接上报该地址并跳过 iplookup：探测已经绑定该源 IP，
+// 再用 iplookup 按系统路由取到的地址可能与探测源不一致，导致服务端识别错节点。
+// 未指定时维持原有按协议族分别查询的行为。
+func resolvePublicIPs(source string, log logger, workerURL string) (string, string) {
+	if src := strings.TrimSpace(source); src != "" {
+		if ip := net.ParseIP(src); ip != nil {
+			if ip.To4() != nil {
+				return ip.String(), ""
+			}
+			return "", ip.String()
+		}
+	}
+	return lookupPublicIP("tcp4", log, workerURL), lookupPublicIP("tcp6", log, workerURL)
+}
+
 // lookupPublicIP 通过多个公共接口查询本机公网 IP。
 // network 为 "tcp4" 或 "tcp6"，锁定协议族避免取到错误版本的地址。
 // workerURL 非空时先用其 origin 下的 /cdn-cgi/trace 查一次，失败再回退到内置源。
