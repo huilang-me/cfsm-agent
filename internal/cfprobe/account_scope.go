@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // 资源视角（resource scope）。agent 的历史行为是“整机视角”：CPU% 来自
@@ -108,6 +109,47 @@ func accountCPUPercent(prevUsec, curUsec uint64, elapsedSeconds, cores float64) 
 		percent = 100
 	}
 	return percent, true
+}
+
+// accountCPUSample 是一次 cpuacct 用量读数。
+type accountCPUSample struct {
+	At   time.Time
+	Usec uint64
+}
+
+// selectAccountCPUWindow 从历史样本里挑一对用于计算 CPU 百分比：跨度不超 max、
+// 不低于 min，且尽量接近 preferred（即上报间隔）。
+//
+// 直接用“与上次调用之间的增量”不行：tick 频率会随上报间隔与重连变化，一次重连
+// 后的补帧可能只隔 2 秒，那点窗口里 cpuacct 的增量能把百分比推到 0% 或 100%。
+// 固定窗口让每隔一段时间的读数始终是同一口径的均值。
+func selectAccountCPUWindow(samples []accountCPUSample, min, max, preferred time.Duration) (older, newer accountCPUSample, ok bool) {
+	if len(samples) < 2 {
+		return accountCPUSample{}, accountCPUSample{}, false
+	}
+	newer = samples[len(samples)-1]
+	bestIdx := -1
+	bestScore := time.Duration(0)
+	for i := len(samples) - 1; i >= 0; i-- {
+		span := newer.At.Sub(samples[i].At)
+		if span < min {
+			continue
+		}
+		if span > max {
+			break
+		}
+		score := span - preferred
+		if score < 0 {
+			score = -score
+		}
+		if bestIdx < 0 || score < bestScore {
+			bestIdx, bestScore = i, score
+		}
+	}
+	if bestIdx < 0 {
+		return accountCPUSample{}, accountCPUSample{}, false
+	}
+	return samples[bestIdx], newer, true
 }
 
 // parseCgroupSelf 解析 /proc/self/cgroup。cgroup v1 每行按控制器列出，v2 的

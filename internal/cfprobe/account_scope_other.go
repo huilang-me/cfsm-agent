@@ -2,6 +2,8 @@
 
 package cfprobe
 
+import "time"
+
 // 非 Linux 平台没有 cgroup/quota 口径可读：macOS 走 LaunchAgent、Windows 走计划任务，
 // FreeBSD 的 rc 环境也没有账户级配额约定，因此始终上报整机视角。
 
@@ -17,3 +19,5 @@ func applyAccountScopeMemory(m MemoryStats, _ string) MemoryStats {
 func readAccountCPUPercent(_ string) (float64, bool, bool) {
 	return 0, false, false
 }
+
+func sampleAccountCPU(_ time.Time, _ string) {}

@@ -3,6 +3,7 @@ package cfprobe
 import (
 	"os"
 	"testing"
+	"time"
 )
 
 func TestNormalizeAccountScope(t *testing.T) {
@@ -289,4 +290,50 @@ func TestAccountScopeConfigRoundTrip(t *testing.T) {
 
 func osWriteFile(path, contents string) error {
 	return os.WriteFile(path, []byte(contents), 0o600)
+}
+
+// TestSelectAccountCPUWindow 覆盖“上报间隔会变”的场景：重连后可能在几秒内补一帧，
+// 这时不能用那个短窗口算百分比，否则同一次负载会显示成 0% 或 100%。
+func TestSelectAccountCPUWindow(t *testing.T) {
+	base := time.Unix(1700000000, 0)
+	samples := func(offsets ...time.Duration) []accountCPUSample {
+		out := make([]accountCPUSample, 0, len(offsets))
+		for i, offset := range offsets {
+			out = append(out, accountCPUSample{At: base.Add(offset), Usec: uint64(i)})
+		}
+		return out
+	}
+	min, max, preferred := 10*time.Second, 90*time.Second, 60*time.Second
+
+	// 稳定的 60s 节奏：取整段 60s。
+	older, newer, ok := selectAccountCPUWindow(samples(0, 60*time.Second), min, max, preferred)
+	if !ok || newer.At.Sub(older.At) != 60*time.Second {
+		t.Fatalf("60s 节奏应取 60s 窗口，得到 %v, ok=%v", newer.At.Sub(older.At), ok)
+	}
+
+	// 重连后 3 秒补一帧：应跳过 3s 的窗口，取更早的 63s 窗口。
+	older, newer, ok = selectAccountCPUWindow(samples(0, 60*time.Second, 63*time.Second), min, max, preferred)
+	if !ok || newer.At.Sub(older.At) != 63*time.Second {
+		t.Fatalf("短间隔补帧应回退到 63s 窗口，得到 %v, ok=%v", newer.At.Sub(older.At), ok)
+	}
+
+	// 历史太短（只有一个或间隔 <10s）：不给值，避免噪声被当成负载。
+	if _, _, ok := selectAccountCPUWindow(samples(0), min, max, preferred); ok {
+		t.Fatal("单样本不应给出窗口")
+	}
+	if _, _, ok := selectAccountCPUWindow(samples(0, 3*time.Second), min, max, preferred); ok {
+		t.Fatal("3s 窗口不应被使用")
+	}
+
+	// 只有很老的样本（> max）：不参与计算。
+	if _, _, ok := selectAccountCPUWindow(samples(0, 200*time.Second), min, max, preferred); ok {
+		t.Fatal("超过 max 的窗口不应被使用")
+	}
+
+	// 多个候选时取最接近 preferred 的那个。
+	older, newer, ok = selectAccountCPUWindow(
+		samples(0, 30*time.Second, 60*time.Second, 62*time.Second), min, max, preferred)
+	if !ok || newer.At.Sub(older.At) != 62*time.Second {
+		t.Fatalf("应取最接近 60s 的窗口，得到 %v, ok=%v", newer.At.Sub(older.At), ok)
+	}
 }

@@ -16,6 +16,13 @@ import (
 const (
 	cgroupV1Base     = "/sys/fs/cgroup"
 	accountLimitsTTL = 5 * time.Second
+
+	// CPU 百分比的窗口：跨度低于 min 的采样对不参与计算（噪声太大），高于 max 的
+	// 丢弃，尽量取到 preferred（上报间隔）那么长的一段。
+	accountCPUWindowMin   = 10 * time.Second
+	accountCPUWindowMax   = 90 * time.Second
+	accountCPUSampleGap   = 500 * time.Millisecond
+	accountCPUHistoryKeep = 4 * time.Minute
 )
 
 // accountLimitsCache 缓存一次探测结果：探测里包含一次 `quota` 进程调用，不能在
@@ -314,10 +321,62 @@ func applyAccountScopeMemory(m MemoryStats, mode string) MemoryStats {
 	return m
 }
 
-var accountCPUState struct {
-	usec   uint64
-	at     time.Time
-	primed bool
+// resolveAccountCPUUsageUsec 直接读 cpuacct 计数（ns → us），不走 5s 探测缓存：
+// 缓存会把同一个读数复用多次，窗口就被压平了。
+func resolveAccountCPUUsageUsec() (uint64, bool) {
+	self, ok := readSysFile("/proc/self/cgroup")
+	if !ok {
+		return 0, false
+	}
+	v1, v2Path := parseCgroupSelf(self)
+	if v2Path != "" && fileExists(filepath.Join(cgroupV1Base, "cgroup.controllers")) {
+		raw, ok := readSysFile(filepath.Join(cgroupV1Base, accountCgroupPath(v2Path), "cpu.stat"))
+		if !ok {
+			return 0, false
+		}
+		return parseKeyUintField(raw, "usage_usec")
+	}
+	path, ok := v1["cpuacct"]
+	if !ok {
+		return 0, false
+	}
+	acctDir := firstExistingDir(
+		filepath.Join(cgroupV1Base, "cpu,cpuacct"),
+		filepath.Join(cgroupV1Base, "cpuacct"),
+	)
+	if acctDir == "" {
+		return 0, false
+	}
+	usage, ok := readSysUint(filepath.Join(acctDir, accountCgroupPath(path), "cpuacct.usage"))
+	if !ok {
+		return 0, false
+	}
+	return usage / 1000, true
+}
+
+// accountCPUHistory 保存最近若干个 cpuacct 读数，供读数端挑选固定窗口。
+// 只由 tick 所在 goroutine 写入，读也在同一 goroutine，无需加锁。
+var accountCPUHistory []accountCPUSample
+
+// sampleAccountCPU 每个 tick 记录一次 cpuacct 用量（只读一个小文件）。
+// 必须独立于“是否上报”采样：tick 频率由上报间隔与重连决定，不固定。
+func sampleAccountCPU(now time.Time, mode string) {
+	if !accountScopeActive(mode, accountLimitsSnapshot()) {
+		accountCPUHistory = nil
+		return
+	}
+	if n := len(accountCPUHistory); n > 0 && now.Sub(accountCPUHistory[n-1].At) < accountCPUSampleGap {
+		return
+	}
+	usec, ok := resolveAccountCPUUsageUsec()
+	if !ok {
+		return
+	}
+	accountCPUHistory = append(accountCPUHistory, accountCPUSample{At: now, Usec: usec})
+	cutoff := now.Add(-accountCPUHistoryKeep)
+	for len(accountCPUHistory) > 2 && accountCPUHistory[0].At.Before(cutoff) {
+		accountCPUHistory = accountCPUHistory[1:]
+	}
 }
 
 // readAccountCPUPercent 返回账户视角的 CPU 占用（占本账户配额的百分比）。
@@ -326,23 +385,22 @@ var accountCPUState struct {
 func readAccountCPUPercent(mode string) (float64, bool, bool) {
 	limits := accountLimitsSnapshot()
 	if !accountScopeActive(mode, limits) {
-		accountCPUState.primed = false
+		accountCPUHistory = nil
 		return 0, false, false
-	}
-	if !limits.hasCPUUsage {
-		return 0, true, false
 	}
 	cores := limits.cpuCores
 	if !limits.hasCPUQuota || cores <= 0 {
 		cores = float64(limits.hostCores)
 	}
-	now := time.Now()
-	current := limits.cpuUsageUsec
-	previous, previousAt, primed := accountCPUState.usec, accountCPUState.at, accountCPUState.primed
-	accountCPUState.usec, accountCPUState.at, accountCPUState.primed = current, now, true
-	if !primed {
+	older, newer, ok := selectAccountCPUWindow(
+		accountCPUHistory,
+		accountCPUWindowMin,
+		accountCPUWindowMax,
+		time.Duration(defaultReportIntervalSec)*time.Second,
+	)
+	if !ok {
 		return 0, true, false
 	}
-	percent, ok := accountCPUPercent(previous, current, now.Sub(previousAt).Seconds(), cores)
+	percent, ok := accountCPUPercent(older.Usec, newer.Usec, newer.At.Sub(older.At).Seconds(), cores)
 	return percent, true, ok
 }

@@ -245,6 +245,8 @@ func Run(instance, configFile string, debug bool, version string) error {
 	a.reporter = newReportTransport(a)
 	a.basic = applyAccountScopeBasic(collectBasicStats(), cfg.AccountScope)
 	a.basicAt = time.Now()
+	// 先落一个 CPU 采样点，让首次上报不必等满一个窗口才有多于一个样本。
+	sampleAccountCPU(a.basicAt, cfg.AccountScope)
 
 	a.log.info("CF-Server-Monitor Go Probe started version=%s platform=%s config=%s", version, platformName(), paths.ConfigFile)
 	a.log.debugf("config id=%s url=%s report_interval=%ds collect_interval=%ds reset_day=%d connection_mode=%s ping_mode=%s interface=%s auto_update=%v",
@@ -634,6 +636,9 @@ func autoDiscoveryFailureHint(code string) string {
 
 func (a *Agent) tick() {
 	now := time.Now()
+	// 账户口径的 CPU 百分比按固定窗口计算，样本在这里落，而不是在上报时现算：
+	// tick 间隔会随上报间隔和重连变化（重连后可能只隔几秒）。
+	sampleAccountCPU(now, a.configSnapshot().AccountScope)
 	if a.discoveryAbandoned() {
 		// 未绑定 id 且自动建号已中止：上报必然是 404，停止采样与上报。
 		a.samples = nil
