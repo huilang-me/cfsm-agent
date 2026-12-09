@@ -88,6 +88,8 @@ func parseInstallOptions(args []string) (InstallOptions, error) {
 	fs.StringVar(&opts.PingSource, "ping_source", "", "")
 	fs.StringVar(&opts.PingSource, "ping-source", "", "")
 	fs.StringVar(&opts.UA, "ua", defaultUserAgent, "")
+	fs.StringVar(&opts.AccountScope, "account_scope", accountScopeOff, "")
+	fs.StringVar(&opts.AccountScope, "account-scope", accountScopeOff, "")
 	fs.StringVar(&autoUpdate, "auto_update", "", "")
 	fs.StringVar(&autoUpdate, "auto-update", "", "")
 	fs.StringVar(&opts.RXCorrectionGB, "rx_correction", "", "")
@@ -130,6 +132,10 @@ func parseInstallOptions(args []string) (InstallOptions, error) {
 		return opts, err
 	}
 	opts.PingSource, err = normalizePingSource(opts.PingSource)
+	if err != nil {
+		return opts, err
+	}
+	opts.AccountScope, err = normalizeAccountScope(opts.AccountScope)
 	if err != nil {
 		return opts, err
 	}
