@@ -136,7 +136,17 @@ func TestDRMGPUInfoAcceptsSymlinkedClassEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeSysfsFile(t, filepath.Join(deviceDir, "gpu_busy_percent"), "61")
-	if err := os.Symlink(deviceDir, filepath.Join(drm, "card0")); err != nil {
+	// 真实的 /sys/class/drm/card0 是指向 .../drm/card0 的符号链接，那个目录里
+	// 还有 device -> ../../../ffb000000.gpu；drmGPUInfo 读的是 cardN/device，
+	// 直接把 card0 链到设备目录会让 card0/device 指向不存在的路径。
+	cardDir := filepath.Join(realRoot, "drm", "card0")
+	if err := os.MkdirAll(cardDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deviceDir, filepath.Join(cardDir, "device")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(cardDir, filepath.Join(drm, "card0")); err != nil {
 		t.Fatal(err)
 	}
 
