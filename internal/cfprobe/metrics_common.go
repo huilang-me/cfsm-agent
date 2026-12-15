@@ -257,6 +257,66 @@ func parseNvidiaFloat(raw string) any {
 	return n
 }
 
+// drmDriverNames maps a kernel DRM platform driver to a readable GPU name.
+// Only drivers of integrated (non-PCI) GPUs are listed; anything else is left
+// to the existing nvidia-smi / rocm-smi detection and is skipped here.
+var drmDriverNames = map[string]string{
+	"msm":      "Qualcomm Adreno",
+	"panfrost": "ARM Mali",
+	"panthor":  "ARM Mali",
+	"lima":     "ARM Mali",
+	"v3d":      "Broadcom VideoCore",
+	"vc4":      "Broadcom VideoCore",
+	"etnaviv":  "Vivante GPU",
+	"powervr":  "PowerVR",
+}
+
+func drmGPUName(driver string) (string, bool) {
+	name, ok := drmDriverNames[driver]
+	return name, ok
+}
+
+// isDRMCardEntry accepts only real card nodes (card0, card1, ...). The same
+// sysfs directory also holds connector nodes such as card0-HDMI-A-1, which
+// share the device and must not be counted as separate GPUs.
+func isDRMCardEntry(name string) bool {
+	idx := strings.TrimPrefix(name, "card")
+	if idx == "" || len(idx) == len(name) {
+		return false
+	}
+	for _, c := range idx {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isGPUDevfreqEntry matches devfreq nodes whose name identifies a GPU.
+func isGPUDevfreqEntry(name string) bool {
+	return strings.Contains(strings.ToLower(name), "gpu")
+}
+
+// parseGPUBusyPercent feeds a sysfs busy percentage into the existing Info
+// field. Unreadable values are omitted rather than guessed.
+func parseGPUBusyPercent(raw string) any {
+	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return roundMetric(clampMetric(v, 0, 100))
+}
+
+// devfreqFreqMHz converts a devfreq cur_freq value (Hz) into the MHz unit used
+// by the existing sm_clock field. Missing or zero values stay absent.
+func devfreqFreqMHz(raw string) any {
+	hz, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	if err != nil || hz == 0 {
+		return nil
+	}
+	return roundMetric(float64(hz) / 1e6)
+}
+
 func metricsToMap(m Metrics) map[string]any {
 	return map[string]any{
 		"cpu":            m.CPU,

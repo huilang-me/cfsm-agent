@@ -333,3 +333,103 @@ func TestIsOverlayViewMount(t *testing.T) {
 		}
 	}
 }
+
+func TestDRMGPUNameMapping(t *testing.T) {
+	cases := map[string]string{
+		"msm":      "Qualcomm Adreno",
+		"panfrost": "ARM Mali",
+		"panthor":  "ARM Mali",
+		"lima":     "ARM Mali",
+		"v3d":      "Broadcom VideoCore",
+		"vc4":      "Broadcom VideoCore",
+		"etnaviv":  "Vivante GPU",
+		"powervr":  "PowerVR",
+	}
+	for driver, want := range cases {
+		if got, ok := drmGPUName(driver); !ok || got != want {
+			t.Fatalf("drmGPUName(%q) = %q, %v; want %q, true", driver, got, ok, want)
+		}
+	}
+	for _, driver := range []string{"", "amdgpu", "i915", "nvidia", "simpledrm", "MSM"} {
+		if got, ok := drmGPUName(driver); ok || got != "" {
+			t.Fatalf("drmGPUName(%q) = %q, %v; want skipped", driver, got, ok)
+		}
+	}
+}
+
+func TestIsDRMCardEntry(t *testing.T) {
+	for _, name := range []string{"card0", "card1", "card12"} {
+		if !isDRMCardEntry(name) {
+			t.Fatalf("%q must be a card node", name)
+		}
+	}
+	for _, name := range []string{"card0-HDMI-A-1", "card", "renderD128", "card0eDP", "", "Card0"} {
+		if isDRMCardEntry(name) {
+			t.Fatalf("%q must not be a card node", name)
+		}
+	}
+}
+
+func TestIsGPUDevfreqEntry(t *testing.T) {
+	for _, name := range []string{"gpu", "gpu-mali", "ffb000000.gpu", "1c00000.GPU"} {
+		if !isGPUDevfreqEntry(name) {
+			t.Fatalf("%q must match a GPU devfreq node", name)
+		}
+	}
+	for _, name := range []string{"ddr", "cpu", "devfreq0"} {
+		if isGPUDevfreqEntry(name) {
+			t.Fatalf("%q must not match a GPU devfreq node", name)
+		}
+	}
+}
+
+func TestParseGPUBusyPercent(t *testing.T) {
+	cases := []struct {
+		in   string
+		want any
+	}{
+		{"42", float64(42)},
+		{" 12.5 \n", float64(12.5)},
+		{"100", float64(100)},
+		{"150", float64(100)},
+		{"-3", float64(0)},
+		{"", nil},
+		{"N/A", nil},
+	}
+	for _, c := range cases {
+		if got := parseGPUBusyPercent(c.in); got != c.want {
+			t.Fatalf("parseGPUBusyPercent(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestDevfreqFreqMHz(t *testing.T) {
+	cases := []struct {
+		in   string
+		want any
+	}{
+		{"400000000", float64(400)},
+		{"533500000", float64(533.5)},
+		{"1", float64(0)},
+		{"", nil},
+		{"N/A", nil},
+	}
+	for _, c := range cases {
+		if got := devfreqFreqMHz(c.in); got != c.want {
+			t.Fatalf("devfreqFreqMHz(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}
+
+func TestIntegratedGPUJSONUsesExistingFields(t *testing.T) {
+	data, err := json.Marshal([]gpuMetric{{
+		Name: "ARM Mali", Info: float64(37), ID: "0", SMClock: float64(400),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"name":"ARM Mali","info":37,"id":"0","sm_clock":400}]`
+	if string(data) != want {
+		t.Fatalf("got %s, want %s", data, want)
+	}
+}
