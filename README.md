@@ -480,7 +480,7 @@ Linux 下磁盘 IO 使用 `/proc/diskstats` 计算，并复用磁盘容量统计
 | `sm_clock` | number/省略 | SM 频率，MHz |
 | `power` | number/省略 | 功耗，W |
 
-`mem_used`、`mem_total`、`sm_clock`、`power` 来自 `nvidia-smi` 详情查询（`memory.used`、`memory.total`、`clocks.sm`、`power.draw`），仅在可获取时上报，单位不支持时为 `[N/A]` 会直接省略该字段；旧驱动不支持上述字段时回退为仅上报使用率。
+`mem_used`、`mem_total`、`sm_clock`、`power` 来自 `nvidia-smi` 详情查询（`memory.used`、`memory.total`、`clocks.sm`、`power.draw`），仅在可获取时上报，单位不支持时为 `[N/A]` 会直接省略该字段；旧驱动不支持上述字段时回退为仅上报使用率。ARM/SoC 集成 GPU 的 `sm_clock` 来自 devfreq 的 `cur_freq`（Hz 换算为 MHz），无对应数据源的字段直接省略。
 
 POST fallback 会携带以下 HTTP 头：
 

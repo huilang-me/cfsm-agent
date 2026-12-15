@@ -365,7 +365,11 @@ func requireInstallPermission(paths Paths) error {
 				"建议：先执行 loginctl enable-linger；如无权限，请用 root 执行 loginctl enable-linger %s，然后重新登录该用户再安装",
 				paths.RunUser, paths.RunUser)
 		}
-		if !systemdUserLingerEnabled(paths.RunUser) {
+		state, stateErr := systemdUserLingerState(paths.RunUser)
+		switch state {
+		case lingerEnabled:
+			// Already on: the user manager keeps running after logout.
+		case lingerDisabled:
 			fmt.Printf("[INFO] 当前用户 %s 未开启 linger，正在尝试自动开启 ...\n", paths.RunUser)
 			if err := enableSystemdUserLinger(paths.RunUser); err != nil {
 				return fmt.Errorf("当前用户 %s 未开启 linger，自动开启失败，退出登录后服务将停止\n"+
@@ -375,6 +379,15 @@ func requireInstallPermission(paths Paths) error {
 					paths.RunUser, paths.RunUser, err)
 			}
 			fmt.Printf("[INFO] 已自动开启 linger，退出登录后服务将继续运行\n")
+		default:
+			// Inconclusive: no marker on disk and logind refused the query. Some
+			// shared hosts and containers deny loginctl reads to every unprivileged
+			// user, so neither enabling nor verifying is possible from here.
+			// Warn and install anyway instead of blocking, see cf-server-monitor
+			// non-root installs on providers that enable linger from root.
+			fmt.Printf("[WARN] 无法确认用户 %s 的 linger 状态（%v）\n", paths.RunUser, stateErr)
+			fmt.Printf("[WARN] 安装继续；若退出登录后服务被停止，请由 root 执行: loginctl enable-linger %s\n", paths.RunUser)
+			fmt.Printf("[WARN] 共享主机/容器可能拒绝该命令；如管理员已代为开启 linger，本提示可以忽略\n")
 		}
 		return nil
 	}
@@ -450,11 +463,91 @@ func systemdUserSupported() bool {
 		(fileExists("/run/systemd/system") || commandOutput("ps", "-p", "1", "-o", "comm=") == "systemd")
 }
 
-func systemdUserLingerEnabled(name string) bool {
-	if runtime.GOOS != "linux" || strings.TrimSpace(name) == "" || !commandExists("loginctl") {
+// lingerState is the tri-state result of checking systemd's linger flag. The
+// query can be inconclusive: logind is reachable but restricts its read
+// interfaces, which is common on shared hosts and containers where the provider
+// enables linger from root. In that case loginctl answers "Access denied"
+// instead of a value, so a failed query must never be read as "not enabled".
+type lingerState int
+
+const (
+	lingerUnknown lingerState = iota
+	lingerEnabled
+	lingerDisabled
+)
+
+const lingerMarkerDir = "/var/lib/systemd/linger"
+
+// lingerMarkerExists reports whether systemd's own on-disk marker for lingering
+// is present. logind creates <dir>/<user> when lingering is enabled and the file
+// stays readable to unprivileged users even where the D-Bus read interfaces are
+// denied, so the marker is authoritative evidence on its own.
+func lingerMarkerExists(name string) bool {
+	if runtime.GOOS != "linux" || strings.TrimSpace(name) == "" {
 		return false
 	}
-	return strings.EqualFold(commandOutput("loginctl", "show-user", name, "-p", "Linger", "--value"), "yes")
+	_, err := os.Stat(filepath.Join(lingerMarkerDir, name))
+	return err == nil
+}
+
+// lingerStateFromEvidence resolves the linger state from the on-disk marker and
+// the loginctl answer. It stays pure so it can be tested without systemd. The
+// marker wins over the query: a restricted logind denies the query even for the
+// caller's own account, and treating that as "disabled" used to abort otherwise
+// valid non-root installs by then failing at 'loginctl enable-linger'.
+func lingerStateFromEvidence(markerExists bool, value string, queryErr error) lingerState {
+	if markerExists {
+		return lingerEnabled
+	}
+	if queryErr != nil {
+		return lingerUnknown
+	}
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "yes":
+		return lingerEnabled
+	case "no":
+		return lingerDisabled
+	default:
+		return lingerUnknown
+	}
+}
+
+// queryLingerValue asks logind for the Linger property of name. stderr is folded
+// into the returned error so a denied query reports logind's own reason instead
+// of a bare "exit status 1".
+func queryLingerValue(name string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "loginctl", "--no-ask-password", "show-user", name, "-p", "Linger", "--value")
+	cmd.WaitDelay = time.Second
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if ctx.Err() == context.DeadlineExceeded {
+		return "", errors.New("执行 loginctl show-user 超时")
+	}
+	if err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", errors.New(msg)
+		}
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func systemdUserLingerState(name string) (lingerState, error) {
+	if runtime.GOOS != "linux" || strings.TrimSpace(name) == "" {
+		return lingerUnknown, errors.New("当前系统不支持 systemd 用户 linger")
+	}
+	markerExists := lingerMarkerExists(name)
+	if markerExists {
+		return lingerEnabled, nil
+	}
+	if !commandExists("loginctl") {
+		return lingerUnknown, errors.New("loginctl 不可用")
+	}
+	value, err := queryLingerValue(name)
+	return lingerStateFromEvidence(false, value, err), err
 }
 
 // enableSystemdUserLinger tries to enable linger for the current user, which is
@@ -481,7 +574,10 @@ func enableSystemdUserLinger(name string) error {
 		}
 		return err
 	}
-	if !systemdUserLingerEnabled(name) {
+	// Re-read the state instead of trusting the exit code alone. lingerUnknown
+	// means the confirmation query itself was denied; the command exited 0, so
+	// the caller is told to succeed rather than blocked on an inconclusive probe.
+	if state, _ := systemdUserLingerState(name); state == lingerDisabled {
 		return errors.New("命令执行成功但 linger 仍未生效")
 	}
 	return nil
