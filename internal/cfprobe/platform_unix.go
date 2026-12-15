@@ -380,13 +380,17 @@ func requireInstallPermission(paths Paths) error {
 			}
 			fmt.Printf("[INFO] 已自动开启 linger，退出登录后服务将继续运行\n")
 		default:
-			// Inconclusive: no marker on disk and logind refused the query. Some
-			// shared hosts and containers deny loginctl reads to every unprivileged
-			// user, so neither enabling nor verifying is possible from here.
-			// Warn and install anyway instead of blocking, see cf-server-monitor
-			// non-root installs on providers that enable linger from root.
-			fmt.Printf("[WARN] 无法确认用户 %s 的 linger 状态（%v）\n", paths.RunUser, stateErr)
-			fmt.Printf("[WARN] 安装继续；若退出登录后服务被停止，请由 root 执行: loginctl enable-linger %s\n", paths.RunUser)
+			// Inconclusive: no marker on disk and the loginctl query gave no usable
+			// answer. Some shared hosts and containers deny loginctl reads while
+			// still allowing enable-linger, so try to enable first and fall back to
+			// a warning when that fails too; blocking here would fail installs on
+			// hosts whose administrator already enabled linger from root.
+			fmt.Printf("[INFO] 无法确认用户 %s 的 linger 状态（%v），正在尝试自动开启 ...\n", paths.RunUser, stateErr)
+			if err := enableSystemdUserLinger(paths.RunUser); err == nil {
+				fmt.Printf("[INFO] 已自动开启 linger，退出登录后服务将继续运行\n")
+				return nil
+			}
+			fmt.Printf("[WARN] 自动开启 linger 失败，安装继续；若退出登录后服务被停止，请由 root 执行: loginctl enable-linger %s\n", paths.RunUser)
 			fmt.Printf("[WARN] 共享主机/容器可能拒绝该命令；如管理员已代为开启 linger，本提示可以忽略\n")
 		}
 		return nil
@@ -514,9 +518,12 @@ func lingerStateFromEvidence(markerExists bool, value string, queryErr error) li
 
 // queryLingerValue asks logind for the Linger property of name. stderr is folded
 // into the returned error so a denied query reports logind's own reason instead
-// of a bare "exit status 1".
+// of a bare "exit status 1". The timeout matches other command probes
+// (commandOutputTimeout) so a slow logind ends up inconclusive rather than
+// timed out; --no-ask-password is the same global flag enable-linger already
+// passes today, so it adds no systemd version requirement.
 func queryLingerValue(name string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), commandOutputTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "loginctl", "--no-ask-password", "show-user", name, "-p", "Linger", "--value")
 	cmd.WaitDelay = time.Second
@@ -547,7 +554,18 @@ func systemdUserLingerState(name string) (lingerState, error) {
 		return lingerUnknown, errors.New("loginctl 不可用")
 	}
 	value, err := queryLingerValue(name)
-	return lingerStateFromEvidence(false, value, err), err
+	state := lingerStateFromEvidence(false, value, err)
+	return state, lingerQueryError(value, err, state)
+}
+
+// lingerQueryError keeps the reason reported to the user non-nil: a query that
+// exits 0 with an unrecognized value leaves no error behind, and the warning
+// used to print "（<nil>）" for it.
+func lingerQueryError(value string, err error, state lingerState) error {
+	if err != nil || state != lingerUnknown {
+		return err
+	}
+	return fmt.Errorf("loginctl 返回了无法识别的状态 %q", strings.TrimSpace(value))
 }
 
 // enableSystemdUserLinger tries to enable linger for the current user, which is
