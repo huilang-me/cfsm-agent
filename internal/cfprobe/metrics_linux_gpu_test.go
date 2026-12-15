@@ -135,10 +135,19 @@ func TestDRMGPUInfoAcceptsSymlinkedClassEntries(t *testing.T) {
 	if err := os.Symlink("../../../bus/platform/drivers/panfrost", filepath.Join(deviceDir, "driver")); err != nil {
 		t.Fatal(err)
 	}
-	writeSysfsFile(t, filepath.Join(deviceDir, "gpu_busy_percent"), "61")
-	if err := os.Symlink(deviceDir, filepath.Join(drm, "card0")); err != nil {
-		t.Fatal(err)
-	}
+        writeSysfsFile(t, filepath.Join(deviceDir, "gpu_busy_percent"), "61")
+        // Mirror /sys/class/drm/cardN: the class entry links to a card
+        // directory whose "device" entry links to the underlying GPU device.
+        cardDir := filepath.Join(realRoot, "card0")
+        if err := os.MkdirAll(cardDir, 0o755); err != nil {
+                t.Fatal(err)
+        }
+        if err := os.Symlink(deviceDir, filepath.Join(cardDir, "device")); err != nil {
+                t.Fatal(err)
+        }
+        if err := os.Symlink(cardDir, filepath.Join(drm, "card0")); err != nil {
+                t.Fatal(err)
+        }
 
 	freqDir := filepath.Join(realRoot, "devfreq-ffb000000.gpu")
 	if err := os.MkdirAll(freqDir, 0o755); err != nil {
