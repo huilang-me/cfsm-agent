@@ -49,7 +49,10 @@ type Config struct {
 	// 本地安装参数 -ua 只作为初值。
 	UA         string
 	AutoUpdate bool
-	UpdateProxy     string
+	// AccountScope 是资源口径：auto/on/off，本地安装参数 -account_scope 独占，
+	// 服务端下发的配置不能设置它，也不参与 ConfigMD5 比对。
+	AccountScope string
+	UpdateProxy  string
 	// ConfigMD5 mirrors the worker dynamic config version; local fields like
 	// AutoUpdate and UpdateProxy are intentionally outside that comparison.
 	ConfigMD5 string
@@ -111,9 +114,11 @@ type ProbeSnapshot struct {
 }
 
 type Metrics struct {
-	CPU          string
-	RAMTotal     string
-	RAMUsed      string
+	CPU      string
+	RAMTotal string
+	RAMUsed  string
+	// Scope 是本次上报的资源口径，与服务端约定为 machine / account。
+	Scope        string
 	SwapTotal    string
 	SwapUsed     string
 	DiskTotal    string
@@ -156,6 +161,13 @@ type Metrics struct {
 	LossNode4    any
 }
 
+func (m Metrics) scope() string {
+	if m.Scope != "" {
+		return m.Scope
+	}
+	return resourceScopeMach
+}
+
 type BasicStats struct {
 	MemTotalMB  uint64
 	MemUsedMB   uint64
@@ -163,6 +175,8 @@ type BasicStats struct {
 	SwapUsedMB  uint64
 	DiskTotalMB uint64
 	DiskUsedMB  uint64
+	// Scope 是本次采集的口径：machine（整机）或 account（cgroup/quota）。
+	Scope       string
 	DiskDevices []DiskDeviceRef
 	LoadAvg     string
 	BootTimeMS  int64

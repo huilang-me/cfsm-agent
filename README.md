@@ -103,6 +103,7 @@ curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.
 | `-ping_mode=tcp\|icmp` | Ping 探测模式；`tcp` 使用 TCP 连接探测，`icmp` 使用 ICMP 探测；两者均每 20 秒采样一次并按 2 分钟窗口聚合 | `tcp` |
 | `-ping_source=IP` | Ping 探测使用的源 IP（如 `192.168.1.10`）；仅安装参数指定，服务端下发的配置不会覆盖它，也不参与配置 MD5 比对 | 空（系统路由选择） |
 | `-ua=UA` | 上报请求使用的 User-Agent；仅允许字母、数字、空格与 `. _ - / , : ; ( ) + = @ # * ? ~`，≤100 字符。服务端可通过 `X-Ua`（HTTP）或 WSS ack 的 `ua` 字段覆盖，以面板设置为准 | `cfsm` |
+| `-account_scope=off\|auto\|on` | 资源口径；`on`（别名 `account`）上报本账户的 cgroup 限额与磁盘配额，`auto` 只在检测到真实限制时启用，`off`（别名 `machine`）保持整机口径 | `off` |
 | `-auto_update=0\|1` | 是否开启自动检查更新 | `0` |
 | `-rx_correction=N` | 下行流量校正，单位 GB | 空 |
 | `-tx_correction=N` | 上行流量校正，单位 GB | 空 |
@@ -111,6 +112,8 @@ curl -fsSL https://raw.githubusercontent.com/huilang-me/cfsm-agent/main/install.
 `-ping_source` 指定的 IP 必须是本机已配置的地址，且协议族需与探测目标一致（IPv4 源对应 IPv4 目标）；留空时由系统路由自动选择源 IP。该字段只写本地配置，不参与服务端配置 MD5 比对，面板下发配置不会改变它。
 
 指定 `-ping_source` 后，上报的公网 IP 直接使用该地址（跳过公网 IP 查询），避免上报地址与实际探测源不一致；此时只上报该地址对应的协议族，另一协议族为空（面板显示 `0`）。未指定时仍按原有方式分别查询公网 IPv4/IPv6。
+
+`-account_scope` 决定 CPU、内存、磁盘三个指标取自哪个口径。默认 `off` 与历史行为一致，上报整机值；`on` 读当前用户所在 cgroup 的 CPU 配额、内存上限与用量，以及 `quota -s` 的磁盘配额，共享主机上报的就是“我这个账户被分配了多少、用了多少”；`auto` 在内存上限小于整机内存或 CPU 配额小于整机核数时启用。`/proc/meminfo`、`/proc/stat` 与磁盘容量在 Linux 上都不按用户隔离，这是唯一的区别所在：流量（`-interface`）和负载仍来自整机，内核不按用户统计网络字节与 loadavg。上报带 `scope` 字段说明本次口径，同一台机器的历史数据在切换口径处不可直接比较。
 
 再次执行 `install` 时，如果本机已有配置文件，程序会以已有配置为基础，只覆盖本次显式传入的参数，未传入的参数保留旧值（例如只传 `-auto_update=1` 就只修改自动更新开关）。首次安装（本机无已有配置）时 `-secret`、`-url` 必填；`-id` 在服务端开启自动发现时可省略，具体见[自动发现安装](#自动发现安装不传--id)。
 

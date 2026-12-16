@@ -64,9 +64,9 @@ type Agent struct {
 	updateMu         sync.Mutex
 	// configWriteMu 串行化配置文件写入：动态配置下发与 UA 下发是两条独立通道，
 	// 并发写会把对方的字段覆盖回旧值。
-	configWriteMu    sync.Mutex
-	reporter         *reportTransport
-	reportMu         sync.Mutex
+	configWriteMu sync.Mutex
+	reporter      *reportTransport
+	reportMu      sync.Mutex
 	// reportFailures 是 WSS 与 POST 共用的连续失败计数：握手 401/403、WSS error 帧、
 	// POST 4xx/5xx、WS close 1008 都计入，任意一次成功（POST 2xx、非实时提示 ack、
 	// 或 WSS 握手通过）清零。
@@ -243,8 +243,10 @@ func Run(instance, configFile string, debug bool, version string) error {
 	}
 	a.resetNetworkBaseline(cfg.Interface)
 	a.reporter = newReportTransport(a)
-	a.basic = collectBasicStats()
+	a.basic = applyAccountScopeBasic(collectBasicStats(), cfg.AccountScope)
 	a.basicAt = time.Now()
+	// 先落一个 CPU 采样点，让首次上报不必等满一个窗口才有多于一个样本。
+	sampleAccountCPU(a.basicAt, cfg.AccountScope)
 
 	a.log.info("CF-Server-Monitor Go Probe started version=%s platform=%s config=%s", version, platformName(), paths.ConfigFile)
 	a.log.debugf("config id=%s url=%s report_interval=%ds collect_interval=%ds reset_day=%d connection_mode=%s ping_mode=%s interface=%s auto_update=%v",
@@ -634,6 +636,9 @@ func autoDiscoveryFailureHint(code string) string {
 
 func (a *Agent) tick() {
 	now := time.Now()
+	// 账户口径的 CPU 百分比按固定窗口计算，样本在这里落，而不是在上报时现算：
+	// tick 间隔会随上报间隔和重连变化（重连后可能只隔几秒）。
+	sampleAccountCPU(now, a.configSnapshot().AccountScope)
 	if a.discoveryAbandoned() {
 		// 未绑定 id 且自动建号已中止：上报必然是 404，停止采样与上报。
 		a.samples = nil
@@ -671,16 +676,22 @@ func (a *Agent) tick() {
 	reportDue := shouldWSSReport || shouldPostReport
 	fullDue := reportDue && (a.fullAt.IsZero() || now.Sub(a.fullAt) >= reportInterval)
 	if fullDue {
-		a.basic = collectBasicStats()
+		a.basic = applyAccountScopeBasic(collectBasicStats(), cfg.AccountScope)
 		a.basicAt = now
 	} else {
-		a.refreshRealtimeBasicStats()
+		a.refreshRealtimeBasicStats(cfg.AccountScope)
 	}
 	netNow, netErr := readNetBytes(cfg.Interface)
 	netNow, rxSpeed, txSpeed := a.networkRates(now, netNow, netErr)
 
 	cpu := "0.00"
-	if usage, ok := readCPUPercent(); ok {
+	// 账户视角一旦生效就只用 cgroup 口径：混用两种分母会让曲线在整机百分比
+	// （可能只有个位数）与配额百分比（可能接近 100%）之间跳。
+	if usage, active, ok := readAccountCPUPercent(cfg.AccountScope); active {
+		if ok {
+			cpu = cpuPercentString(usage)
+		}
+	} else if usage, ok := readCPUPercent(); ok {
 		cpu = cpuPercentString(usage)
 	}
 
@@ -790,11 +801,12 @@ func (a *Agent) appendSample(now time.Time, m Metrics) {
 	a.lastSample = now
 }
 
-func (a *Agent) refreshRealtimeBasicStats() {
+func (a *Agent) refreshRealtimeBasicStats(accountScope string) {
 	mem, ok := readMemoryStats()
 	if !ok {
 		return
 	}
+	mem = applyAccountScopeMemory(mem, accountScope)
 	a.basic.MemTotalMB = mem.MemTotalMB
 	a.basic.MemUsedMB = mem.MemUsedMB
 	a.basic.SwapTotalMB = mem.SwapTotalMB
@@ -829,6 +841,7 @@ func (a *Agent) buildMetrics(cfg Config, cpu string, netNow NetBytes, rxSpeed, t
 		DiskTotal:    uintString(b.DiskTotalMB),
 		DiskUsed:     uintString(b.DiskUsedMB),
 		Disk:         diskIO,
+		Scope:        firstNonEmpty(b.Scope, resourceScopeMach),
 		LoadAvg:      firstNonEmpty(b.LoadAvg, "0 0 0"),
 		BootTime:     strconv.FormatInt(b.BootTimeMS, 10),
 		NetRX:        uintString(netNow.RX),
@@ -1000,7 +1013,8 @@ func (a *Agent) shouldReportConfigState(configMD5 string, reportAt time.Time) bo
 
 func (a *Agent) logMetricsSummary(m Metrics) {
 	gpuSummary, _ := json.Marshal(m.GPUInfo)
-	a.log.debugf("metrics summary cpu=%s gpu_info=%s", m.CPU, string(gpuSummary))
+	a.log.debugf("metrics summary scope=%s cpu=%s ram=%s/%sMB disk=%s/%sMB gpu_info=%s",
+		m.scope(), m.CPU, m.RAMUsed, m.RAMTotal, m.DiskUsed, m.DiskTotal, string(gpuSummary))
 }
 
 func (a *Agent) postReportBody(cfg Config, body []byte, sampleCount int, fallback bool) (int, error) {

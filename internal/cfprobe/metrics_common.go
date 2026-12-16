@@ -320,6 +320,7 @@ func devfreqFreqMHz(raw string) any {
 func metricsToMap(m Metrics) map[string]any {
 	return map[string]any{
 		"cpu":            m.CPU,
+		"scope":          m.scope(),
 		"ram_total":      m.RAMTotal,
 		"ram_used":       m.RAMUsed,
 		"swap_total":     m.SwapTotal,
