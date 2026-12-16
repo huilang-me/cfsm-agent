@@ -18,7 +18,8 @@ const (
 	accountLimitsTTL = 5 * time.Second
 
 	// CPU 百分比的窗口：跨度低于 min 的采样对不参与计算（噪声太大），高于 max 的
-	// 丢弃，尽量取到 preferred（上报间隔）那么长的一段。
+	// 丢弃，尽量取到 preferred（上报间隔）那么长的一段。max 只是下限，实际采样
+	// 间隔更大（上报间隔可配到 90s 以上）时会放宽到采样间隔的两倍。
 	accountCPUWindowMin   = 10 * time.Second
 	accountCPUWindowMax   = 90 * time.Second
 	accountCPUSampleGap   = 500 * time.Millisecond
@@ -361,7 +362,8 @@ var accountCPUHistory []accountCPUSample
 // sampleAccountCPU 每个 tick 记录一次 cpuacct 用量（只读一个小文件）。
 // 必须独立于“是否上报”采样：tick 频率由上报间隔与重连决定，不固定。
 func sampleAccountCPU(now time.Time, mode string) {
-	if !accountScopeActive(mode, accountLimitsSnapshot()) {
+	limits := accountLimitsSnapshot()
+	if !accountScopeActive(mode, limits) || !limits.hasCPUQuota || limits.cpuCores <= 0 {
 		accountCPUHistory = nil
 		return
 	}
@@ -382,25 +384,34 @@ func sampleAccountCPU(now time.Time, mode string) {
 // readAccountCPUPercent 返回账户视角的 CPU 占用（占本账户配额的百分比）。
 // 第二个返回值表示本次是否处于账户视角：处于账户视角时调用方不应再回落到
 // 整机口径，否则同一台机器上两条曲线会混用两种分母。
-func readAccountCPUPercent(mode string) (float64, bool, bool) {
+//
+// 没有 CPU 配额时不能把整机核数当分母：那算出来的是“占整机核数”，与配额百分比
+// 不是同一口径，所以此时不切换 CPU 口径，调用方回落到整机 CPU 百分比。
+//
+// reportInterval 是上报节奏（窗口尽量贴近它），sampleInterval 是实际采样间隔
+// （tick 间隔），窗口上限至少要能容纳两个相邻采样点。
+func readAccountCPUPercent(mode string, reportInterval, sampleInterval time.Duration) (float64, bool, bool) {
 	limits := accountLimitsSnapshot()
-	if !accountScopeActive(mode, limits) {
+	if !accountScopeActive(mode, limits) || !limits.hasCPUQuota || limits.cpuCores <= 0 {
 		accountCPUHistory = nil
 		return 0, false, false
 	}
-	cores := limits.cpuCores
-	if !limits.hasCPUQuota || cores <= 0 {
-		cores = float64(limits.hostCores)
+	if reportInterval <= 0 {
+		reportInterval = time.Duration(defaultReportIntervalSec) * time.Second
+	}
+	maxWindow := accountCPUWindowMax
+	if doubled := 2 * sampleInterval; doubled > maxWindow {
+		maxWindow = doubled
 	}
 	older, newer, ok := selectAccountCPUWindow(
 		accountCPUHistory,
 		accountCPUWindowMin,
-		accountCPUWindowMax,
-		time.Duration(defaultReportIntervalSec)*time.Second,
+		maxWindow,
+		reportInterval,
 	)
 	if !ok {
 		return 0, true, false
 	}
-	percent, ok := accountCPUPercent(older.Usec, newer.Usec, newer.At.Sub(older.At).Seconds(), cores)
+	percent, ok := accountCPUPercent(older.Usec, newer.Usec, newer.At.Sub(older.At).Seconds(), limits.cpuCores)
 	return percent, true, ok
 }

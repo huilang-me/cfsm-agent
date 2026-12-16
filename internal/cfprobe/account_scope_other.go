@@ -16,7 +16,7 @@ func applyAccountScopeMemory(m MemoryStats, _ string) MemoryStats {
 	return m
 }
 
-func readAccountCPUPercent(_ string) (float64, bool, bool) {
+func readAccountCPUPercent(_ string, _, _ time.Duration) (float64, bool, bool) {
 	return 0, false, false
 }
 

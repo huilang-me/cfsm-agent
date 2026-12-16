@@ -55,6 +55,8 @@ type Agent struct {
 	lastReport               time.Time
 	lastPost                 time.Time
 	lastPostAttempt          time.Time
+	// lastCPU 是上一次上报的 CPU 值：账户口径下窗口未就绪时沿用，避免写 0.00。
+	lastCPU                  string
 	lastConfigStateReportAt  time.Time
 	lastConfigStateReportMD5 string
 	// 上一次被拒的配置原因：同一份坏配置服务端会持续重发，只提示一次。
@@ -684,16 +686,25 @@ func (a *Agent) tick() {
 	netNow, netErr := readNetBytes(cfg.Interface)
 	netNow, rxSpeed, txSpeed := a.networkRates(now, netNow, netErr)
 
-	cpu := "0.00"
+	cpu := a.lastCPU
 	// 账户视角一旦生效就只用 cgroup 口径：混用两种分母会让曲线在整机百分比
 	// （可能只有个位数）与配额百分比（可能接近 100%）之间跳。
-	if usage, active, ok := readAccountCPUPercent(cfg.AccountScope); active {
+	if usage, active, ok := readAccountCPUPercent(cfg.AccountScope, a.currentWSSReportIntervalForConfig(cfg), a.tickInterval()); active {
 		if ok {
 			cpu = cpuPercentString(usage)
+		} else if cpu == "" {
+			// 启动初期账户窗口还没攒够，首帧先用整机百分比，避免把 0.00 当成真实负载。
+			if machine, ok := readCPUPercent(); ok {
+				cpu = cpuPercentString(machine)
+			}
 		}
 	} else if usage, ok := readCPUPercent(); ok {
 		cpu = cpuPercentString(usage)
 	}
+	if cpu == "" {
+		cpu = "0.00"
+	}
+	a.lastCPU = cpu
 
 	if fullDue {
 		// Failed reads must not replace the persisted counter baseline with zero.

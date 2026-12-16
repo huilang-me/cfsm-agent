@@ -232,10 +232,16 @@ func TestParseQuotaOutput(t *testing.T) {
 		t.Fatal("device 为空时应回退到第一行")
 	}
 
-	// soft quota 为 0 时用 soft 兜底（只有 hard 限制的行）。
+	// hard limit 为 0 时用 soft 兜底。
 	softOnly := "  /dev/vda    1G   2G   0   -   1000   1000   2000\n"
 	if total, _, ok := parseQuotaOutput(softOnly, "/dev/vda"); !ok || total != 2<<30 {
 		t.Fatalf("soft 兜底失败: total=%d ok=%v", total, ok)
+	}
+
+	// soft quota 为 "-" 时不能把 files 列（8267）当成硬限。
+	noSoft := "       /dev/vda    146M   -       1252G            8267    501k    626k\n"
+	if total, used, ok := parseQuotaOutput(noSoft, "/dev/vda"); !ok || total != 1252<<30 || used != 146<<20 {
+		t.Fatalf("soft 为 - 时解析失败: total=%d used=%d ok=%v", total, used, ok)
 	}
 
 	if _, _, ok := parseQuotaOutput("", "/dev/vda"); ok {

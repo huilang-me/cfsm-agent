@@ -262,11 +262,12 @@ func parseQuotaSize(raw string) (uint64, bool) {
 
 // parseQuotaOutput 从 `quota -s` 的输出里取出指定设备的用量与硬限。
 // 行格式：Filesystem  space  quota  limit  [grace]  files  quota  limit  [grace]；
-// 未超限时 grace 列整体缺省，所以只按“前三个容量字段”取值，不依赖列序号。
+// 未超限时 grace 列整体缺省，只影响后面的 inode 列，前三个容量列位置固定。
+// 未设限额的列输出 "-"，按 0 处理，不能跳过，否则后面的 files 数会被当成容量。
 func parseQuotaOutput(contents, device string) (totalBytes, usedBytes uint64, ok bool) {
 	for _, line := range strings.Split(contents, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		if len(fields) < 4 {
 			continue
 		}
 		fs := fields[0]
@@ -276,21 +277,15 @@ func parseQuotaOutput(contents, device string) (totalBytes, usedBytes uint64, ok
 		if device != "" && fs != device {
 			continue
 		}
-		var sizes []uint64
-		for _, field := range fields[1:] {
-			value, isSize := parseQuotaSize(field)
-			if !isSize {
-				continue
-			}
-			sizes = append(sizes, value)
-			if len(sizes) == 3 {
-				break
-			}
-		}
-		if len(sizes) < 3 {
+		used, usedOK := parseQuotaSize(fields[1])
+		if !usedOK {
 			continue
 		}
-		used, soft, hard := sizes[0], sizes[1], sizes[2]
+		soft, softOK := parseQuotaOptionalSize(fields[2])
+		hard, hardOK := parseQuotaOptionalSize(fields[3])
+		if !softOK || !hardOK {
+			continue
+		}
 		total := hard
 		if total == 0 {
 			total = soft
@@ -301,4 +296,11 @@ func parseQuotaOutput(contents, device string) (totalBytes, usedBytes uint64, ok
 		return total, used, true
 	}
 	return 0, 0, false
+}
+
+func parseQuotaOptionalSize(raw string) (uint64, bool) {
+	if raw == "-" {
+		return 0, true
+	}
+	return parseQuotaSize(raw)
 }
