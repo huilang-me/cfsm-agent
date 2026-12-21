@@ -105,6 +105,31 @@ func TestNetworkRatesFirstReadAndCounterReset(t *testing.T) {
 	}
 }
 
+func TestNetworkRatesFingerprintChange(t *testing.T) {
+	now := time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC)
+	a := &Agent{log: newLogger(false)}
+	fp1 := formatWindowsInterfaceFingerprint([]string{"{a}"})
+	fp2 := formatWindowsInterfaceFingerprint([]string{"{a}", "{b}"})
+
+	_, rx, tx := a.networkRates(now, NetBytes{RX: 1000, TX: 2000, Fingerprint: fp1}, nil)
+	if rx != 0 || tx != 0 {
+		t.Fatalf("first sample rates = %d/%d, want 0/0", rx, tx)
+	}
+	_, rx, tx = a.networkRates(now.Add(2*time.Second), NetBytes{RX: 3000, TX: 6000, Fingerprint: fp1}, nil)
+	if rx != 1000 || tx != 2000 {
+		t.Fatalf("same fingerprint rates = %d/%d, want 1000/2000", rx, tx)
+	}
+	jump := uint64(500) * bytesPerMiB
+	_, rx, tx = a.networkRates(now.Add(4*time.Second), NetBytes{RX: jump, TX: jump, Fingerprint: fp2}, nil)
+	if rx != 0 || tx != 0 {
+		t.Fatalf("fingerprint change should zero rate, got %d/%d", rx, tx)
+	}
+	_, rx, tx = a.networkRates(now.Add(6*time.Second), NetBytes{RX: jump + 4000, TX: jump + 2000, Fingerprint: fp2}, nil)
+	if rx != 2000 || tx != 1000 {
+		t.Fatalf("post-change rates = %d/%d, want 2000/1000", rx, tx)
+	}
+}
+
 func TestReadNetBytesRejectsMissingInterface(t *testing.T) {
 	if _, err := readNetBytes("cfsm_missing_interface_for_test"); err == nil {
 		t.Fatal("missing interface returned a valid zero counter")

@@ -99,3 +99,126 @@ func TestPeriodStartTSNoReset(t *testing.T) {
 		t.Fatalf("got %d, want 0", got)
 	}
 }
+
+func TestCalcMonthlyTrafficSourceFingerprintRebase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traffic.dat")
+	now := time.Date(2026, time.December, 15, 12, 0, 0, 0, time.UTC)
+
+	// 模拟旧版无 SOURCE_FP 的持久化基线（已有 10 MiB / 5 MiB 月流量）
+	oldRX := uint64(100) * 1024 * bytesPerMiB
+	oldTX := uint64(50) * 1024 * bytesPerMiB
+	if _, _, err := calcMonthlyTrafficAt(path, NetBytes{RX: oldRX, TX: oldTX}, 1, "", now); err != nil {
+		t.Fatalf("init old baseline: %v", err)
+	}
+	rx1, tx1, err := calcMonthlyTrafficAt(path, NetBytes{RX: oldRX + 10*bytesPerMiB, TX: oldTX + 5*bytesPerMiB}, 1, "", now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("accumulate old baseline: %v", err)
+	}
+	if rx1 != 10*bytesPerMiB || tx1 != 5*bytesPerMiB {
+		t.Fatalf("unexpected pre-upgrade monthly: rx=%d tx=%d", rx1, tx1)
+	}
+
+	// 升级到新采集源且新纳入一张带 500 GiB 存量的虚拟网卡：保留 10 MiB / 5 MiB，不产生假增量
+	fp := formatWindowsInterfaceFingerprint([]string{"{guid-a}", "{guid-b}"})
+	jumpRX := oldRX + 500*1024*bytesPerMiB
+	jumpTX := oldTX + 200*1024*bytesPerMiB
+	rx2, tx2, err := calcMonthlyTrafficAt(path, NetBytes{RX: jumpRX, TX: jumpTX, Fingerprint: fp}, 1, "", now.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("rebase on source change: %v", err)
+	}
+	if rx2 != 10*bytesPerMiB || tx2 != 5*bytesPerMiB {
+		t.Fatalf("upgrade polluted monthly traffic: got rx=%d tx=%d, want 10MiB/5MiB", rx2, tx2)
+	}
+	// 验证持久化 SOURCE_FP 往返读取无损
+	if st := readTrafficState(path); st.SourceFP != fp {
+		t.Fatalf("persisted SourceFP = %q, want %q", st.SourceFP, fp)
+	}
+
+	// 同一指纹下后续正常增长 3 MiB / 2 MiB
+	rx3, tx3, err := calcMonthlyTrafficAt(path, NetBytes{RX: jumpRX + 3*bytesPerMiB, TX: jumpTX + 2*bytesPerMiB, Fingerprint: fp}, 1, "", now.Add(3*time.Minute))
+	if err != nil {
+		t.Fatalf("normal delta after rebase: %v", err)
+	}
+	if rx3 != 13*bytesPerMiB || tx3 != 7*bytesPerMiB {
+		t.Fatalf("unexpected post-rebase monthly: got rx=%d tx=%d", rx3, tx3)
+	}
+}
+
+func TestCalcMonthlyTrafficPeriodZeroRollover(t *testing.T) {
+	nov := time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC)
+	dec := time.Date(2026, time.December, 5, 12, 0, 0, 0, time.UTC)
+
+	// 1. PeriodStart==0 旧状态跨账期常规累加：应只保留本次增量，清零旧账期累计
+	path1 := filepath.Join(t.TempDir(), "traffic-normal.dat")
+	if err := writeTrafficState(path1, trafficState{
+		RXPrev:      1000,
+		TXPrev:      2000,
+		RXPeriod:    500 * bytesPerMiB,
+		TXPeriod:    300 * bytesPerMiB,
+		LastCheck:   nov.Unix(),
+		PeriodStart: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rx, tx, err := calcMonthlyTrafficAt(path1, NetBytes{RX: 1500, TX: 2800}, 1, "", dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rx != 500 || tx != 800 {
+		t.Fatalf("period-zero rollover normal delta = %d/%d, want 500/800", rx, tx)
+	}
+
+	// 2. PeriodStart==0 旧状态跨账期且 SOURCE_FP 变化：应清零旧账期累计并重建基线
+	path2 := filepath.Join(t.TempDir(), "traffic-rebase.dat")
+	if err := writeTrafficState(path2, trafficState{
+		RXPrev:      1000,
+		TXPrev:      2000,
+		RXPeriod:    500 * bytesPerMiB,
+		TXPeriod:    300 * bytesPerMiB,
+		LastCheck:   nov.Unix(),
+		PeriodStart: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fp := formatWindowsInterfaceFingerprint([]string{"{a}"})
+	rx, tx, err = calcMonthlyTrafficAt(path2, NetBytes{RX: 999999, TX: 888888, Fingerprint: fp}, 1, "", dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rx != 0 || tx != 0 {
+		t.Fatalf("period-zero rollover rebase = %d/%d, want 0/0", rx, tx)
+	}
+}
+
+func TestApplyTrafficCorrectionAcrossPeriods(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traffic.dat")
+	nov := time.Date(2026, time.November, 28, 23, 0, 0, 0, time.UTC)
+	dec1 := time.Date(2026, time.December, 1, 0, 5, 0, 0, time.UTC)
+	fp := formatWindowsInterfaceFingerprint([]string{"{a}"})
+
+	// 11 月存在旧账期 checkpoint
+	if _, _, err := calcMonthlyTrafficAt(path, NetBytes{RX: 1000, TX: 2000, Fingerprint: fp}, 1, "", nov); err != nil {
+		t.Fatal(err)
+	}
+
+	// 12 月 1 日在新账期首次 checkpoint 之前收到流量校正（设为 10 GiB / 5 GiB）
+	if err := applyTrafficCorrectionAt(path, NetBytes{RX: 5000, TX: 6000, Fingerprint: fp}, "", 1, "10", "5", dec1); err != nil {
+		t.Fatal(err)
+	}
+	wantRX := uint64(10) * 1024 * 1024 * 1024
+	wantTX := uint64(5) * 1024 * 1024 * 1024
+
+	// 校正必须写入 12 月 PeriodStart，否则无新样本恢复读取或下一次采样会误判 rollover 清零
+	rxRead, txRead := readMonthlyTrafficTotals(path, 1, "", dec1.Add(time.Minute))
+	if rxRead != wantRX || txRead != wantTX {
+		t.Fatalf("readMonthlyTrafficTotals dropped correction: got %d/%d, want %d/%d", rxRead, txRead, wantRX, wantTX)
+	}
+
+	rxNext, txNext, err := calcMonthlyTrafficAt(path, NetBytes{RX: 5500, TX: 6200, Fingerprint: fp}, 1, "", dec1.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rxNext != wantRX+500 || txNext != wantTX+200 {
+		t.Fatalf("calcMonthlyTrafficAt dropped correction: got %d/%d, want %d/%d", rxNext, txNext, wantRX+500, wantTX+200)
+	}
+}
