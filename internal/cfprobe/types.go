@@ -199,8 +199,9 @@ type MemoryStats struct {
 }
 
 type NetBytes struct {
-	RX uint64
-	TX uint64
+	RX          uint64
+	TX          uint64
+	Fingerprint string
 }
 
 type DiskDeviceRef struct {

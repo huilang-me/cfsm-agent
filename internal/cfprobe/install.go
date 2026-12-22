@@ -83,7 +83,7 @@ func Install(opts InstallOptions, version string) error {
 		return fmt.Errorf("写入实例标记失败: %w", err)
 	}
 	if opts.RXCorrectionGB != "" || opts.TXCorrectionGB != "" {
-		if err := applyTrafficCorrection(paths.TrafficFile, correctionNet, opts.Interface, opts.RXCorrectionGB, opts.TXCorrectionGB); err != nil {
+		if err := applyTrafficCorrection(paths.TrafficFile, correctionNet, opts.Interface, opts.ResetDay, opts.RXCorrectionGB, opts.TXCorrectionGB); err != nil {
 			return err
 		}
 	}

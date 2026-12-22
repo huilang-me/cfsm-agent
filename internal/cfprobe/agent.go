@@ -746,7 +746,7 @@ func (a *Agent) networkRates(now time.Time, current NetBytes, err error) (NetByt
 		return a.prevNet, 0, 0
 	}
 	var rxSpeed, txSpeed uint64
-	if !a.prevTime.IsZero() {
+	if !a.prevTime.IsZero() && current.Fingerprint == a.prevNet.Fingerprint {
 		if elapsed := now.Sub(a.prevTime).Seconds(); elapsed > 0 {
 			rxSpeed = uint64(float64(counterDelta(a.prevNet.RX, current.RX)) / elapsed)
 			txSpeed = uint64(float64(counterDelta(a.prevNet.TX, current.TX)) / elapsed)
@@ -1335,7 +1335,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 		if hasCorrection {
 			rx := values.Get("rx_correction")
 			tx := values.Get("tx_correction")
-			if err := applyTrafficCorrectionFromNetwork(a.paths.TrafficFile, cfg.Interface, rx, tx); err != nil {
+			if err := applyTrafficCorrectionFromNetwork(a.paths.TrafficFile, cfg.Interface, cfg.ResetDay, rx, tx); err != nil {
 				return err
 			}
 			_ = a.sendCorrectionConfirm(cfg, rx, tx)
@@ -1453,7 +1453,7 @@ func (a *Agent) applyRemoteConfigWithOptions(body []byte, headers http.Header, a
 	if hasCorrection {
 		rx := values.Get("rx_correction")
 		tx := values.Get("tx_correction")
-		if err := applyTrafficCorrectionFromNetwork(a.paths.TrafficFile, cfg.Interface, rx, tx); err != nil {
+		if err := applyTrafficCorrectionFromNetwork(a.paths.TrafficFile, cfg.Interface, cfg.ResetDay, rx, tx); err != nil {
 			return err
 		}
 		_ = a.sendCorrectionConfirm(cfg, rx, tx)
