@@ -81,6 +81,7 @@ type diskUsageEntry struct {
 	device      DiskDeviceRef
 	hasDevice   bool
 	overlayView bool
+	fsidKeys    []string
 }
 
 func isOverlayViewMount(fsType string) bool {
@@ -100,14 +101,36 @@ func isOverlayViewMount(fsType string) bool {
 // still counted on its own.
 func dropOverlayViewDuplicates(entries map[string]diskUsageEntry) {
 	realCapacity := make(map[[2]uint64]struct{}, len(entries))
+	realFsids := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		if entry.overlayView || !entry.hasDevice || entry.device.Major == 0 {
+		if entry.overlayView {
+			continue
+		}
+		for _, fsid := range entry.fsidKeys {
+			if fsid != "" {
+				realFsids[fsid] = struct{}{}
+			}
+		}
+		if !entry.hasDevice || entry.device.Major == 0 {
 			continue
 		}
 		realCapacity[[2]uint64{entry.total, entry.used}] = struct{}{}
 	}
 	for key, entry := range entries {
 		if !entry.overlayView {
+			continue
+		}
+		matchedFsid := false
+		for _, fsid := range entry.fsidKeys {
+			if fsid != "" {
+				if _, ok := realFsids[fsid]; ok {
+					matchedFsid = true
+					break
+				}
+			}
+		}
+		if matchedFsid {
+			delete(entries, key)
 			continue
 		}
 		if _, ok := realCapacity[[2]uint64{entry.total, entry.used}]; ok {

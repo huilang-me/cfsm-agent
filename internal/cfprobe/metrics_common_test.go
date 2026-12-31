@@ -321,6 +321,37 @@ func TestDropOverlayViewDuplicatesNeverMergesRealDisks(t *testing.T) {
 	}
 }
 
+func TestDropOverlayViewDuplicatesMergesSharedFsidWithAnonDevice(t *testing.T) {
+	// When overlayfs uses uuid=null/off on Btrfs, it can share f_fsid with a
+	// subvolume whose anonymous device has major 0 inside a container. Even if
+	// Btrfs entries are folded under "btrfs:<dev>", the overlay view must still
+	// be dropped against any preserved f_fsid from that backing filesystem.
+	entries := map[string]diskUsageEntry{
+		"fsid:7:12": {
+			total:       9800,
+			used:        6700,
+			device:      DiskDeviceRef{Key: "overlay", Major: 0, Minor: 44},
+			hasDevice:   true,
+			overlayView: true,
+			fsidKeys:    []string{"fsid:7:12"},
+		},
+		"btrfs:/dev/vda2": {
+			total:     9800,
+			used:      6700,
+			device:    DiskDeviceRef{Key: "/dev/vda2", Major: 0, Minor: 33},
+			hasDevice: true,
+			fsidKeys:  []string{"fsid:7:11", "fsid:7:12"},
+		},
+	}
+	dropOverlayViewDuplicates(entries)
+	if len(entries) != 1 {
+		t.Fatalf("got %d entries, want 1: %+v", len(entries), entries)
+	}
+	if _, ok := entries["btrfs:/dev/vda2"]; !ok {
+		t.Fatalf("btrfs entry must be kept, got %+v", entries)
+	}
+}
+
 func TestIsOverlayViewMount(t *testing.T) {
 	for _, fsType := range []string{"overlay", "Overlay", "overlayfs"} {
 		if !isOverlayViewMount(fsType) {
