@@ -36,9 +36,9 @@ func TestLinuxMountDedupKey(t *testing.T) {
 	st.Fsid.X__val[0] = 7
 	st.Fsid.X__val[1] = 11
 
-	// Non-zfs filesystems must keep the exact key they had before, otherwise
+	// Non-zfs/btrfs filesystems must keep the exact key they had before, otherwise
 	// dedup results on every other host would change.
-	for _, fsType := range []string{"ext4", "xfs", "btrfs", "overlay", "trimafs", "vfat"} {
+	for _, fsType := range []string{"ext4", "xfs", "overlay", "trimafs", "vfat"} {
 		if got, want := linuxMountDedupKey(fsType, "/dev/sda2", &st), linuxMountFsidKey(&st); got != want {
 			t.Fatalf("%s: key changed, got %q want %q", fsType, got, want)
 		}
@@ -65,6 +65,23 @@ func TestLinuxMountDedupKey(t *testing.T) {
 	// every anonymous zfs mount into one entry.
 	if got, want := linuxMountDedupKey("zfs", "", &st), linuxMountFsidKey(&st); got != want {
 		t.Fatalf("empty zfs source must fall back, got %q want %q", got, want)
+	}
+
+	// Btrfs: subvolumes on the same device share capacity but have distinct f_fsid.
+	if got, want := linuxMountDedupKey("btrfs", "/dev/vda2", &st), "btrfs:/dev/vda2"; got != want {
+		t.Fatalf("btrfs device key: got %q want %q", got, want)
+	}
+	if linuxMountDedupKey("btrfs", "/dev/vda2", &st) != linuxMountDedupKey("BTRFS", "/dev/vda2", &st) {
+		t.Fatal("btrfs key must be case-insensitive on the fs type")
+	}
+	if linuxMountDedupKey("btrfs", "/dev/vda2", &st) == linuxMountDedupKey("btrfs", "/dev/vdb2", &st) {
+		t.Fatal("different btrfs devices must not fold")
+	}
+	if linuxMountDedupKey("btrfs", "/dev/vda2", &st) != linuxMountDedupKey("btrfs", "/dev/vda2", &st2) {
+		t.Fatal("btrfs key must not depend on f_fsid")
+	}
+	if got, want := linuxMountDedupKey("btrfs", "", &st), linuxMountFsidKey(&st); got != want {
+		t.Fatalf("empty btrfs source must fall back, got %q want %q", got, want)
 	}
 }
 

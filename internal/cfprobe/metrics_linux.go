@@ -312,6 +312,7 @@ func diskUsageLinux() (uint64, uint64, []DiskDeviceRef) {
 			}
 		}
 		device, hasDevice := linuxDiskDeviceRef(dev, mountPoint, deviceID)
+		fsidKey := linuxMountFsidKey(&st)
 		entry := diskUsageEntry{
 			total:       size,
 			used:        used,
@@ -319,11 +320,14 @@ func diskUsageLinux() (uint64, uint64, []DiskDeviceRef) {
 			hasDevice:   hasDevice,
 			overlayView: isOverlayViewMount(fsType),
 		}
+		if fsidKey != "" {
+			entry.fsidKeys = []string{fsidKey}
+		}
 		// Dedup by the underlying filesystem id (statfs f_fsid) rather than the
 		// device name, so a single physical disk is counted once when it is
 		// bind-mounted at several paths. Fall back to the device string when
 		// f_fsid is unset so distinct real disks are never wrongly merged.
-		// ZFS datasets are the exception: see linuxMountDedupKey.
+		// ZFS datasets and Btrfs subvolumes are the exceptions: see linuxMountDedupKey.
 		dedupKey := linuxMountDedupKey(fsType, deviceID, &st)
 		if existing, ok := devices[dedupKey]; dedupKey == "" {
 			dedupKey = deviceID
@@ -332,8 +336,17 @@ func diskUsageLinux() (uint64, uint64, []DiskDeviceRef) {
 			// cloned filesystems sharing a UUID): keep them counted separately.
 			dedupKey = deviceID
 		}
-		if existing, ok := devices[dedupKey]; !ok || diskEntryPreferred(entry, existing) {
+		if existing, ok := devices[dedupKey]; !ok {
 			devices[dedupKey] = entry
+		} else {
+			mergedFsids := mergeUniqueStrings(existing.fsidKeys, entry.fsidKeys)
+			if diskEntryPreferred(entry, existing) {
+				entry.fsidKeys = mergedFsids
+				devices[dedupKey] = entry
+			} else {
+				existing.fsidKeys = mergedFsids
+				devices[dedupKey] = existing
+			}
 		}
 	})
 	// f_fsid cannot fold an overlayfs view into its backing filesystem: the
@@ -355,6 +368,26 @@ func diskUsageLinux() (uint64, uint64, []DiskDeviceRef) {
 	return total, used, diskDevices
 }
 
+func mergeUniqueStrings(base, extra []string) []string {
+	out := base
+	for _, s := range extra {
+		if s == "" {
+			continue
+		}
+		exists := false
+		for _, prev := range out {
+			if prev == s {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // linuxMountFsidKey builds a dedup key from the statfs f_fsid, which identifies
 // the underlying filesystem. Returns "" when f_fsid is unset, so callers fall
 // back to the device string instead of collapsing unrelated mounts.
@@ -366,14 +399,18 @@ func linuxMountFsidKey(st *syscall.Statfs_t) string {
 }
 
 // linuxMountDedupKey builds the dedup key for one mount. ZFS datasets of the
-// same pool share one capacity pool but carry a distinct f_fsid each, so f_fsid
-// would count every dataset of a container host separately (Incus/LXD, TrueNAS,
-// Proxmox, CSI). Fold them by pool name instead: deviceID has already been
-// truncated to the pool for zfs, and diskEntryPreferred keeps the largest view
-// of that pool. Every other filesystem keeps the f_fsid key unchanged.
+// same pool and Btrfs subvolumes on the same device share one capacity pool but
+// carry a distinct f_fsid each, so f_fsid would count every dataset or subvolume
+// separately (e.g. Incus/LXD, TrueNAS, Proxmox, CSI, or NixOS impermanence
+// layouts). Fold them by pool/device instead: deviceID has already been
+// truncated to the pool for zfs, and diskEntryPreferred keeps the largest view.
+// Every other filesystem keeps the f_fsid key unchanged.
 func linuxMountDedupKey(fsType, deviceID string, st *syscall.Statfs_t) string {
 	if strings.EqualFold(fsType, "zfs") && deviceID != "" {
 		return "zfs:" + deviceID
+	}
+	if strings.EqualFold(fsType, "btrfs") && deviceID != "" {
+		return "btrfs:" + deviceID
 	}
 	return linuxMountFsidKey(st)
 }
